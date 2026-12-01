@@ -28,7 +28,7 @@ def parse_args():
 
 
 def main():
-    # Форсируем UTF-8 на Windows, чтобы не было кракозябр
+    # Форсируем UTF-8 на Windows
     if sys.platform == 'win32':
         sys.stdout.reconfigure(encoding='utf-8', errors='replace')
         sys.stderr.reconfigure(encoding='utf-8', errors='replace')
@@ -71,11 +71,17 @@ def main():
 
     has_threat = any(d.signature.severity.lower() in ("critical", "high") for d in result.detections)
     
-    # ВАЖНО: os._exit вместо sys.exit, чтобы PyInstaller не крашился при завершении потоков на Windows
+    # Пауза перед завершением — чтобы пользователь успел прочитать отчёт
+    print()
+    print("Нажмите Enter для выхода...")
+    try:
+        input()
+    except (EOFError, KeyboardInterrupt):
+        pass
+    
     os._exit(1 if has_threat else 0)
 
 
 if __name__ == "__main__":
-    # Обязательно для Windows + PyInstaller при использовании многопоточности
     multiprocessing.freeze_support()
     main()
