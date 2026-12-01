@@ -18,7 +18,6 @@ FORBIDDEN_DIRS = {"/proc", "/sys", "/dev", "/run", "/snap"}
 JAR_MIN_SIZE = 100 * 1024
 JAR_MAX_SIZE = 50 * 1024 * 1024
 
-# Кроссплатформенные пропуска для deep-scan
 SKIP_DIRS = {
     # Общие
     ".cache", ".gradle", ".m2", "node_modules", ".thumbnails", ".dbus",
@@ -32,7 +31,10 @@ SKIP_DIRS = {
 
 # Включаем ANSI на Windows
 if platform.system() == "Windows":
-    os.system("")  # активирует ANSI в Windows 10+
+    try:
+        os.system("")
+    except Exception:
+        pass
 
 
 class Scanner:
@@ -98,49 +100,31 @@ class Scanner:
             pass
 
     def _scan_windows_modules(self, proc):
-        """Сканирует DLL модули процесса на Windows через psutil."""
+        """Безопасное сканирование DLL через psutil.memory_maps (без ctypes)."""
         try:
-            # psutil даёт memory_maps, но для модулей лучше использовать
-            # proc.memory_info() + перечисление через ctypes
-            # Простой вариант: используем proc.exe и окружение
-            # Надёжный вариант — через ctypes EnumProcessModules
             try:
-                import ctypes
-                from ctypes import wintypes
+                maps = proc.memory_maps(grouped=False)
+            except (psutil.AccessDenied, psutil.NoSuchProcess):
+                return
 
-                PROCESS_QUERY_INFORMATION = 0x0400
-                PROCESS_VM_READ = 0x0010
+            seen = set()
+            for mmap in maps:
+                path = mmap.path
+                if not path or path in seen:
+                    continue
+                seen.add(path)
 
-                hproc = ctypes.windll.kernel32.OpenProcess(
-                    PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
-                    False, proc.pid
-                )
-                if not hproc:
-                    return
+                # Пропускаем системные области памяти
+                if path.startswith("[") or path.startswith("\\Device"):
+                    continue
 
-                try:
-                    hmods = (ctypes.c_void_p * 1024)()
-                    cb_needed = wintypes.DWORD()
-                    if ctypes.windll.psapi.EnumProcessModules(
-                        hproc, hmods, ctypes.sizeof(hmods), ctypes.byref(cb_needed)
-                    ):
-                        count = cb_needed.value // ctypes.sizeof(ctypes.c_void_p)
-                        for i in range(min(count, 1024)):
-                            self.result.stats.modules += 1
-                            mod_name_buf = ctypes.create_unicode_buffer(260)
-                            if ctypes.windll.psapi.GetModuleFileNameExW(
-                                hproc, hmods[i], mod_name_buf, 260
-                            ):
-                                mod_path = mod_name_buf.value
-                                mod_name = os.path.basename(mod_path)
-                                for sig in self.matcher.find_matches(mod_name, "module"):
-                                    self._add_detection(sig, "module", mod_path)
-                finally:
-                    ctypes.windll.kernel32.CloseHandle(hproc)
-            except (ImportError, OSError, AttributeError):
-                # Fallback: если ctypes не сработал, пропускаем
-                pass
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
+                self.result.stats.modules += 1
+                mod_name = os.path.basename(path)
+                for sig in self.matcher.find_matches(mod_name, "module"):
+                    self._add_detection(sig, "module", path)
+        except (psutil.NoSuchProcess, psutil.AccessDenied, AttributeError):
+            pass
+        except Exception:
             pass
 
     # ---------- Файловая система ----------
